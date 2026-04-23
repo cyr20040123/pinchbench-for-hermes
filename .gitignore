@@ -1,0 +1,10 @@
+*lytton*
+*logs
+*deprecated*
+runs
+selected_tasks
+skill
+*venv
+__pycache__
+*log
+*test*
