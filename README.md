@@ -1,6 +1,6 @@
 # Pinchbench for Hermes
 
-面向 [Pinchbench](https://github.com/anthropics/pinchbench) 风格任务描述的本地评测流水线：从任务 Markdown 提取 **`## Prompt`** 与资源文件，资源文件到隔离工作目录中，调用 **Hermes** 执行 Agent，再可选地通过 **OpenCode** 按任务说明与评分标准打分并汇总。
+面向 [Pinchbench](https://github.com/pinchbench/skill) 风格任务描述的本地评测流水线：从任务 Markdown 提取 **`## Prompt`** 与资源文件，资源文件到隔离工作目录中，调用 **Hermes** 执行 Agent，再可选地通过 **OpenCode** 按任务说明与评分标准打分并汇总。
 
 ## 功能概览
 
