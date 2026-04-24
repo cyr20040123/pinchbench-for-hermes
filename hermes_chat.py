@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 CLI 或函数调用：运行 `hermes chat`，从重定向输出解析并写入 {chat_id}_output.txt（默认目录 ./hermes_output_logs/）。
-输出四段：model、query、hermes_response、session_summary。
+输出四段：model、query、last_response、session_summary。
 chat_id 格式：MMdd-HHmmss（strftime %m%d-%H%M%S）。
 """
 
@@ -69,7 +69,7 @@ def resolve_prompt(prompt: Optional[str], prompt_file: Optional[str | Path]) -> 
     raise ValueError("必须提供 prompt 文本或 prompt_file")
 
 
-def extract_hermes_response(text: str) -> str:
+def extract_last_response(text: str) -> str:
     """最后一个 Hermes 框内：顶栏下一行到底栏上一行。"""
     lines = text.splitlines()
     top_idxs = [i for i, ln in enumerate(lines) if HERMES_BOX_TOP in ln]
@@ -98,18 +98,18 @@ def parse_hermes_raw_output(text: str) -> tuple[str, str, str, str]:
     return (
         extract_model(text),
         extract_query(text),
-        extract_hermes_response(text),
+        extract_last_response(text),
         extract_session_summary(text),
     )
 
 
 OUTPUT_SECTION_MODEL = "=== model ==="
 OUTPUT_SECTION_QUERY = "=== query ==="
-OUTPUT_SECTION_RESPONSE = "=== hermes_response ==="
+OUTPUT_SECTION_LAST_RESPONSE = "=== last_response ==="
 OUTPUT_SECTION_SESSION = "=== session_summary ==="
 
 
-def format_parsed_output(model: str, query: str, hermes_response: str, session_summary: str) -> str:
+def format_parsed_output(model: str, query: str, last_response: str, session_summary: str) -> str:
     """四段固定顺序、固定标题，段与段之间空一行。"""
     parts = [
         OUTPUT_SECTION_MODEL,
@@ -118,8 +118,8 @@ def format_parsed_output(model: str, query: str, hermes_response: str, session_s
         OUTPUT_SECTION_QUERY,
         query,
         "",
-        OUTPUT_SECTION_RESPONSE,
-        hermes_response,
+        OUTPUT_SECTION_LAST_RESPONSE,
+        last_response,
         "",
         OUTPUT_SECTION_SESSION,
         session_summary,
@@ -134,7 +134,7 @@ class HermesChatResult:
     output_path: Path
     model: str
     query: str
-    hermes_response: str
+    last_response: str
     session_summary: str
     returncode: int
 
@@ -185,9 +185,9 @@ def hermes_chat(
         rc = 124
 
     raw = temp_path.read_text(encoding="utf-8", errors="replace") if temp_path.exists() else ""
-    model, query, hermes_response, session_summary = parse_hermes_raw_output(raw)
+    model, query, last_response, session_summary = parse_hermes_raw_output(raw)
     out_path.write_text(
-        format_parsed_output(model, query, hermes_response, session_summary),
+        format_parsed_output(model, query, last_response, session_summary),
         encoding="utf-8",
     )
 
@@ -197,7 +197,7 @@ def hermes_chat(
         output_path=out_path,
         model=model,
         query=query,
-        hermes_response=hermes_response,
+        last_response=last_response,
         session_summary=session_summary,
         returncode=rc,
     )

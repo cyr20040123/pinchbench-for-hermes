@@ -1,0 +1,1 @@
+vllm serve Qwen/Qwen3.6-35B-A3B --tensor-parallel-size 2 --gpu-memory-utilization 0.8 --port 8030 --enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3 --trust-remote-code

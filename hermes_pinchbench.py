@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-批量运行 Pinchbench 任务：从 Markdown 的「## Prompt」章节提取提示词，调用 hermes_chat。
+批量运行 Pinchbench 任务：从 Markdown 的「## Prompt」章节提取提示词，调用 hermes_chat；
+每个任务结束后通过 opencode_chat 做评分（cwd 为运行本脚本时的当前工作目录）。
 
 用法：
   python hermes_pinchbench.py <任务.md 或 任务目录> <输出根目录>
@@ -159,13 +160,13 @@ def _strip_trailing_newline_then_yaml_rule(text: str) -> str:
     """若正文以换行 + 单独一行的 ``---`` 结尾（常见于误收入 md 分隔线），则反复去掉该后缀。"""
     body = text
     while True:
+        body = body.rstrip("\r\n")
         if body.endswith("\r\n---"):
             body = body[: -len("\r\n---")]
         elif body.endswith("\n---"):
             body = body[: -len("\n---")]
         else:
             break
-        body = body.rstrip("\r\n")
     return body
 
 
@@ -249,9 +250,73 @@ def allocate_run_dir(out_root: Path, stem: str, when: datetime) -> Path:
     return sub
 
 
+_SCORE_LINE_RE = re.compile(
+    r"TASK_SCORE\s*=\s*(-?[\d.]+)\s*,\s*FULL_SCORE\s*=\s*(-?[\d.]+)",
+    re.IGNORECASE,
+)
+
+
+def parse_task_score_from_opencode_output(text: str) -> tuple[float | None, float | None]:
+    """从 opencode 输出中自末行向上查找 ``TASK_SCORE=..., FULL_SCORE=...``。"""
+    for line in reversed(text.strip().splitlines()):
+        line_st = line.strip()
+        if not line_st:
+            continue
+        m = _SCORE_LINE_RE.search(line_st)
+        if m:
+            try:
+                return float(m.group(1)), float(m.group(2))
+            except ValueError:
+                return None, None
+    return None, None
+
+
+def opencode_evaluation(
+    task_description_file: Path | str,
+    task_output_dir: Path | str,
+    *,
+    hermes_chat_id: str,
+    timeout: float | None = 600.0,
+    tee: bool = False,
+) -> tuple[float | None, float | None, Any]:
+    """
+    使用 ``opencode_chat`` 调用 opencode 评分；``cwd`` 为当前进程工作目录（运行 ``hermes_pinchbench.py`` 时的目录）。
+    ``task_description_file``、``task_output_dir`` 以绝对路径写入评判提示词。
+    评判输出写入 ``task_output_dir / f"{hermes_chat_id}_opencode_eval.txt"``。
+    """
+    from opencode_chat import opencode_chat
+
+    desc_abs = str(Path(task_description_file).expanduser().resolve())
+    out_abs = str(Path(task_output_dir).expanduser().resolve())
+    judge_prompt_cn = (
+        "请参考位于 \"<task_description_file>\" 的AI Agent任务描述以及评分标准。"
+        "AI Agent的运行结果位于目录 \"<task_output_dir>\" 中。"
+        "请根据评分标准，准确评价AI Agent的运行输出结果。"
+        "如果任务描述及评分标准 md 文件中包含带有代码段的 \"Automated Checks\" 章节，"
+        "请从中提取评价代码并运行获得结果。"
+        "请谨记在输出的最后一行加上 \"TASK_SCORE=score, FULL_SCORE=full_score\"。"
+    )
+    judge_prompt = (
+        judge_prompt_cn.replace("<task_description_file>", desc_abs).replace(
+            "<task_output_dir>", out_abs
+        )
+    )
+    eval_out = Path(task_output_dir).expanduser().resolve() / f"{hermes_chat_id}_opencode_eval.txt"
+    result = opencode_chat(
+        prompt=judge_prompt,
+        cwd=Path.cwd().resolve(),
+        output=str(eval_out),
+        timeout=timeout,
+        tee=tee,
+    )
+    task_score, full_score = parse_task_score_from_opencode_output(result.complete_response)
+    return task_score, full_score, result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="从任务描述 .md 提取 ## Prompt，逐个调用 hermes_chat；工作目录与日志均在子目录下。"
+        description="从任务描述 .md 提取 ## Prompt，逐个调用 hermes_chat；"
+        "每任务完成后用 opencode_chat 评分（cwd 为运行本脚本时的当前工作目录）。"
     )
     parser.add_argument(
         "task",
@@ -273,18 +338,30 @@ def main() -> int:
     parser.add_argument(
         "--tee",
         action="store_true",
-        help="hermes 输出同时打印终端并写入临时日志（传给 hermes_chat）",
+        help="hermes 与 opencode 评分输出同时打印终端并写入对应日志文件",
     )
     parser.add_argument(
         "--asset-root",
         type=Path,
         default=None,
-        help="source→dest 拷贝时的资源根目录（默认：当前目录下 asset，若无则 assets）",
+        help="source→dest 拷贝时的资源根目录（默认：当前目录下 assets，若无则 asset）",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
         help="仅打印提示词，不运行 hermes_chat",
+    )
+    parser.add_argument(
+        "--skip-eval",
+        action="store_true",
+        help="跳过 opencode 评分环节",
+    )
+    parser.add_argument(
+        "--opencode-timeout",
+        type=float,
+        default=600.0,
+        metavar="SEC",
+        help="单次 opencode 评分子进程超时秒数（默认 600）",
     )
     args = parser.parse_args()
 
@@ -299,6 +376,8 @@ def main() -> int:
 
     exit_code = 0
     i = 0
+    score_rows: list[tuple[float, float]] = []
+    hermes_runs = 0
     for md_path in md_files:
         stem = md_path.stem
         when = datetime.now()
@@ -354,6 +433,53 @@ def main() -> int:
             if r.returncode == 124:
                 print("注意：子进程已超时，输出可能不完整", file=sys.stderr)
 
+        hermes_runs += 1
+        if not args.skip_eval:
+            print("[评分] 调用 opencode …")
+            try:
+                task_score, full_score, ocr = opencode_evaluation(
+                    md_path.resolve(),
+                    sub,
+                    hermes_chat_id=r.chat_id,
+                    timeout=args.opencode_timeout,
+                    tee=args.tee,
+                )
+            except Exception as e:
+                print(f"[评分失败] {md_path}: {e}", file=sys.stderr)
+                exit_code = 1
+                continue
+            print(f"[评分] opencode chat_id={ocr.chat_id} returncode={ocr.returncode}")
+            print(f"[评分] 输出文件={ocr.output_path}")
+            if ocr.returncode != 0:
+                exit_code = 1
+                if ocr.returncode == 124:
+                    print("注意：opencode 子进程已超时，评分输出可能不完整", file=sys.stderr)
+            if task_score is not None and full_score is not None:
+                score_rows.append((task_score, full_score))
+                print(f"[评分] TASK_SCORE={task_score} FULL_SCORE={full_score}")
+            else:
+                print(
+                    "[评分] 未能从 opencode 输出中解析 TASK_SCORE=..., FULL_SCORE=...",
+                    file=sys.stderr,
+                )
+                exit_code = 1
+
+    if not args.skip_eval and score_rows:
+        total_s = sum(s for s, _ in score_rows)
+        total_f = sum(f for _, f in score_rows)
+        print(f"\n[本批评分汇总] 总分 {total_s:g} / 满分 {total_f:g}")
+        if hermes_runs > len(score_rows):
+            print(
+                f"[本批评分汇总] 提示：共 {hermes_runs} 次 hermes 运行，"
+                f"仅 {len(score_rows)} 次解析到有效分数。",
+                file=sys.stderr,
+            )
+    elif not args.skip_eval and hermes_runs > 0:
+        print(
+            "\n[本批评分汇总] 未能汇总：没有任何任务解析到 TASK_SCORE / FULL_SCORE。",
+            file=sys.stderr,
+        )
+
     return exit_code
 
 
@@ -363,4 +489,4 @@ if __name__ == "__main__":
 # sample usage:
 # python3 hermes_pinchbench.py selected_tasks/task_polymarket_briefing.md ./pinchbench_runs
 # python3 hermes_pinchbench.py selected_tasks ./pinchbench_runs --tee
-
+# python3 ./hermes_pinchbench.py ./lytton_selected_tasks/ ./runs/Qwen3.6-35B-A3B --tee
